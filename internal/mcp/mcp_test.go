@@ -441,6 +441,44 @@ func TestHandleSaveResolvesMostRecentActiveSession(t *testing.T) {
 	}
 }
 
+// TestHandleSaveCountsFallbackSaveWhereActivityIsRead covers a save with no
+// session_id while a stored session is active: the observation attaches to
+// that session, and the save is counted under the key the summary score and
+// the inactivity nudge read.
+func TestHandleSaveCountsFallbackSaveWhereActivityIsRead(t *testing.T) {
+	s := newMCPTestStore(t)
+	if err := s.CreateSession("uuid-active", "engram", "/work/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	activity := NewSessionActivity(10 * time.Minute)
+	activity.RecordToolCall(defaultSessionID("engram"))
+	h := handleSave(s, MCPConfig{}, activity)
+	res, err := h(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: map[string]any{
+		"title":   "Fallback session save",
+		"content": "**What**: saved without session_id\n**Why**: activity counter regression",
+		"type":    "bugfix",
+		"project": "engram",
+	}}})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected save error: %s", callResultText(t, res))
+	}
+
+	obs, err := s.RecentObservations("engram", "project", 5)
+	if err != nil || len(obs) == 0 {
+		t.Fatalf("recent observations: %v, %d", err, len(obs))
+	}
+	if obs[0].SessionID != "uuid-active" {
+		t.Fatalf("expected observation in uuid-active, got %q", obs[0].SessionID)
+	}
+	if got := activity.ActivityScore(defaultSessionID("engram")); !strings.Contains(got, "1 save") {
+		t.Fatalf("expected the save counted under the default activity key, got %q", got)
+	}
+}
+
 func TestHandleSaveWithNilActivityStillSucceeds(t *testing.T) {
 	s := newMCPTestStore(t)
 	h := handleSave(s, MCPConfig{}, nil)

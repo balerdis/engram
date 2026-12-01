@@ -78,6 +78,18 @@ El fork tiene los issues y las discusiones deshabilitados, así que las plantill
 
 ## Releases
 
+### 1.24.1
+
+Corrige el contador de actividad de la sesión. No cambia el esquema de la base ni el catálogo de credenciales.
+
+1. **Un `mem_save` sin `session_id` se cuenta donde se lee.** Desde `841507f` (#386/#449) ese guardado se ata a la sesión activa más reciente del proyecto, y `handleSave` anotaba el guardado bajo ese id. Pero el puntaje de `mem_session_summary` y el aviso de inactividad de `mem_search` y `mem_context` leen `manual-save-<proyecto>`, así que veían cero guardados.
+   - **Evidencia:** el 2026-12-01 una sesión guardó cuatro observaciones y su resumen respondió `0 saves`; su `mem_context` avisó "No mem_save calls for this project in 49 minutes" 15 minutos después de un guardado.
+   - Ahora el guardado se cuenta bajo el `session_id` explícito, o bajo `manual-save-<proyecto>` si no vino ninguno. La observación sigue atándose a la sesión activa más reciente.
+   - `TestHandleSaveCountsFallbackSaveWhereActivityIsRead` falla con 1.24.0 y pasa con 1.24.1.
+2. **Sin cambiar:** con dos sesiones abiertas en el mismo proyecto, un guardado sin `session_id` se ata a la que arrancó última, así que puede quedar en la otra sesión.
+
+Para publicarla: igual que la 1.23.0. No hace falta correr `redact --scan`.
+
 ### 1.24.0
 
 Toma las correcciones de una revisión del original, quita el scan semántico y agrega el historial de versiones de una observación. Agrega una tabla (`observation_versions`) y no toca el catálogo de credenciales. Los datos son de la base real de la persona.

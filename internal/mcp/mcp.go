@@ -1401,7 +1401,13 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 		if typ == "" {
 			typ = "manual"
 		}
+		// The activity tracker reads its counters under defaultSessionID(project)
+		// (mem_search, mem_context and the mem_session_summary score), so a save
+		// with no explicit session_id is counted there, not under the stored
+		// session the fallback resolves to.
+		activityKey := sessionID
 		if sessionID == "" {
+			activityKey = defaultSessionID(project)
 			sessionID = resolveFallbackSessionID(s, project)
 		}
 		suggestedTopicKey := suggestTopicKey(typ, title, content)
@@ -1458,7 +1464,7 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 		}
 
 		if activity != nil {
-			activity.RecordSave(sessionID)
+			activity.RecordSave(activityKey)
 		}
 
 		msg := fmt.Sprintf("Memory saved: %q (%s)", title, typ)
