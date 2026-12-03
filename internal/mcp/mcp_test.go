@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -4854,6 +4855,448 @@ func TestMemSavePrompt_AmbiguousWithInventedProjectRejected(t *testing.T) {
 	prompts, err := s.RecentPrompts("invented-prompt-project", 5)
 	if err != nil || len(prompts) != 0 {
 		t.Fatalf("invented project must not receive prompt, prompts=%d err=%v", len(prompts), err)
+	}
+}
+
+// setupAmbiguousCWD creates one git child repository per name under a fresh
+// temporary parent and makes that parent the working directory.
+func setupAmbiguousCWD(t *testing.T, names ...string) string {
+	t.Helper()
+	parent := t.TempDir()
+	for _, name := range names {
+		child := filepath.Join(parent, name)
+		if err := os.MkdirAll(child, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		initTestGitRepo(t, child)
+	}
+	t.Chdir(parent)
+	return parent
+}
+
+// ambiguousRecoveryToken calls a write handler with args and returns the
+// recovery_token of the ambiguous_project error it must answer with.
+func ambiguousRecoveryToken(t *testing.T, h func(context.Context, mcppkg.CallToolRequest) (*mcppkg.CallToolResult, error), args map[string]any) (string, map[string]any) {
+	t.Helper()
+	res, err := h(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: args}})
+	if err != nil || !res.IsError {
+		t.Fatalf("expected ambiguous_project error: err=%v res=%v", err, res)
+	}
+	body := callResultJSON(t, res)
+	if body["error_code"] != "ambiguous_project" {
+		t.Fatalf("expected ambiguous_project, got %v", body)
+	}
+	token, _ := body["recovery_token"].(string)
+	if token == "" {
+		t.Fatalf("expected recovery_token, got %v", body)
+	}
+	return token, body
+}
+
+func TestMemSave_AmbiguousRecoveryListsEveryChildAndKeepsChildPath(t *testing.T) {
+	parent := setupAmbiguousCWD(t, "repo-many-a", "repo-many-b", "repo-many-c")
+
+	s := newMCPTestStore(t)
+	h := handleSave(s, MCPConfig{}, NewSessionActivity(10*time.Minute))
+	token, initial := ambiguousRecoveryToken(t, h, map[string]any{"title": "third child memory", "content": "trigger"})
+	available, _ := initial["available_projects"].([]any)
+	if len(available) != 3 {
+		t.Fatalf("expected all three child repos in available_projects, got %v", initial["available_projects"])
+	}
+
+	res, err := h(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: map[string]any{
+		"title":                 "third child memory",
+		"content":               "saved to the third listed child",
+		"project":               "repo-many-c",
+		"project_choice_reason": project.SourceUserSelectedAfterAmbiguousProject,
+		"recovery_token":        token,
+	}}})
+	if err != nil || res.IsError {
+		t.Fatalf("third listed child should be accepted: err=%v text=%q", err, callResultText(t, res))
+	}
+	body := callResultJSON(t, res)
+	if body["project"] != "repo-many-c" || body["project_path"] != filepath.Join(parent, "repo-many-c") {
+		t.Fatalf("expected listed child project and path, got %v", body)
+	}
+}
+
+func TestMemSavePrompt_AmbiguousRecoveryRejectsPathAsProjectName(t *testing.T) {
+	setupAmbiguousCWD(t, "repo-prompt-path-a", "repo-prompt-path-b")
+
+	s := newMCPTestStore(t)
+	h := handleSavePrompt(s, MCPConfig{}, NewSessionActivity(10*time.Minute))
+	token, _ := ambiguousRecoveryToken(t, h, map[string]any{"content": "trigger"})
+
+	res, err := h(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: map[string]any{
+		"content":               "prompt must not save under a path",
+		"project":               "some/path",
+		"project_choice_reason": project.SourceUserSelectedAfterAmbiguousProject,
+		"recovery_token":        token,
+	}}})
+	if err != nil || !res.IsError {
+		t.Fatalf("path-shaped project must fail: err=%v text=%q", err, callResultText(t, res))
+	}
+	if body := callResultJSON(t, res); body["error_code"] != "invalid_project" {
+		t.Fatalf("expected invalid_project, got %v", body)
+	}
+}
+
+const confirmedNewProjectReason = "user_confirmed_new_project_after_ambiguous_project"
+
+// seedStoreProjects stores one observation under each name, so the store
+// already knows those projects before a test runs.
+func seedStoreProjects(t *testing.T, s *store.Store, names ...string) {
+	t.Helper()
+	for i, name := range names {
+		sessionID := fmt.Sprintf("seed-session-%d", i)
+		if err := s.CreateSession(sessionID, name, "/seed/"+name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddObservation(store.AddObservationParams{
+			SessionID: sessionID,
+			Type:      "decision",
+			Title:     "seed " + name,
+			Content:   "seed content for " + name,
+			Project:   name,
+			Scope:     "project",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// recoveryWriteTool describes one write tool that offers ambiguous_project
+// recovery: how to build it, its arguments, and how to count what it wrote.
+type recoveryWriteTool struct {
+	name    string
+	handler func(*store.Store, *SessionActivity) func(context.Context, mcppkg.CallToolRequest) (*mcppkg.CallToolResult, error)
+	args    func(marker string) map[string]any
+	written func(t *testing.T, s *store.Store, project, marker string) int
+}
+
+func recoveryWriteTools() []recoveryWriteTool {
+	countObservations := func(t *testing.T, s *store.Store, project, marker string) int {
+		t.Helper()
+		obs, err := s.Search(marker, store.SearchOptions{Project: project, Limit: 10})
+		if err != nil {
+			t.Fatalf("search %q in %q: %v", marker, project, err)
+		}
+		return len(obs)
+	}
+	return []recoveryWriteTool{
+		{
+			name: "mem_save",
+			handler: func(s *store.Store, a *SessionActivity) func(context.Context, mcppkg.CallToolRequest) (*mcppkg.CallToolResult, error) {
+				return handleSave(s, MCPConfig{}, a)
+			},
+			args: func(marker string) map[string]any {
+				return map[string]any{"title": marker, "content": "memory body " + marker}
+			},
+			written: countObservations,
+		},
+		{
+			name: "mem_save_prompt",
+			handler: func(s *store.Store, a *SessionActivity) func(context.Context, mcppkg.CallToolRequest) (*mcppkg.CallToolResult, error) {
+				return handleSavePrompt(s, MCPConfig{}, a)
+			},
+			args: func(marker string) map[string]any {
+				return map[string]any{"content": "prompt body " + marker}
+			},
+			written: func(t *testing.T, s *store.Store, project, marker string) int {
+				t.Helper()
+				prompts, err := s.RecentPrompts(project, 10)
+				if err != nil {
+					t.Fatalf("recent prompts in %q: %v", project, err)
+				}
+				n := 0
+				for _, p := range prompts {
+					if strings.Contains(p.Content, marker) {
+						n++
+					}
+				}
+				return n
+			},
+		},
+		{
+			name: "mem_session_summary",
+			handler: func(s *store.Store, a *SessionActivity) func(context.Context, mcppkg.CallToolRequest) (*mcppkg.CallToolResult, error) {
+				return handleSessionSummary(s, MCPConfig{}, a)
+			},
+			args: func(marker string) map[string]any {
+				return map[string]any{"content": "## Goal\nsummary body " + marker}
+			},
+			written: countObservations,
+		},
+	}
+}
+
+func recoveryCall(t *testing.T, h func(context.Context, mcppkg.CallToolRequest) (*mcppkg.CallToolResult, error), args map[string]any, extra map[string]any) *mcppkg.CallToolResult {
+	t.Helper()
+	merged := map[string]any{}
+	for k, v := range args {
+		merged[k] = v
+	}
+	for k, v := range extra {
+		merged[k] = v
+	}
+	res, err := h(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: merged}})
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	return res
+}
+
+func anyStrings(v any) []string {
+	items, _ := v.([]any)
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func TestAmbiguousRecovery_ExistingUnlistedProjectAccepted(t *testing.T) {
+	for _, tool := range recoveryWriteTools() {
+		t.Run(tool.name, func(t *testing.T) {
+			setupAmbiguousCWD(t, "child-one", "child-two", "child-three")
+			s := newMCPTestStore(t)
+			seedStoreProjects(t, s, "rpagil")
+			h := tool.handler(s, NewSessionActivity(10*time.Minute))
+			token, _ := ambiguousRecoveryToken(t, h, tool.args("existing trigger"))
+
+			res := recoveryCall(t, h, tool.args("existingunlistedmarker"), map[string]any{
+				"project":               "rpagil",
+				"project_choice_reason": project.SourceUserSelectedAfterAmbiguousProject,
+				"recovery_token":        token,
+			})
+			if res.IsError {
+				t.Fatalf("existing store project must be accepted: %q", callResultText(t, res))
+			}
+			if body := callResultJSON(t, res); body["project"] != "rpagil" {
+				t.Fatalf("expected project rpagil, got %v", body)
+			}
+			if n := tool.written(t, s, "rpagil", "existingunlistedmarker"); n != 1 {
+				t.Fatalf("expected one write in rpagil, got %d", n)
+			}
+		})
+	}
+}
+
+func TestAmbiguousRecovery_ListedChildInOtherCaseAccepted(t *testing.T) {
+	for _, tool := range recoveryWriteTools() {
+		t.Run(tool.name, func(t *testing.T) {
+			parent := setupAmbiguousCWD(t, "child-one", "child-two")
+			s := newMCPTestStore(t)
+			h := tool.handler(s, NewSessionActivity(10*time.Minute))
+			token, _ := ambiguousRecoveryToken(t, h, tool.args("case trigger"))
+
+			res := recoveryCall(t, h, tool.args("listedcasemarker"), map[string]any{
+				"project":               "Child-Two",
+				"project_choice_reason": project.SourceUserSelectedAfterAmbiguousProject,
+				"recovery_token":        token,
+			})
+			if res.IsError {
+				t.Fatalf("a listed child in another case must be accepted: %q", callResultText(t, res))
+			}
+			body := callResultJSON(t, res)
+			if body["project"] != "child-two" || body["project_source"] != project.SourceUserSelectedAfterAmbiguousProject || body["project_path"] != filepath.Join(parent, "child-two") {
+				t.Fatalf("expected listed child project, source and path, got %v", body)
+			}
+			if n := tool.written(t, s, "child-two", "listedcasemarker"); n != 1 {
+				t.Fatalf("expected one write in child-two, got %d", n)
+			}
+		})
+	}
+}
+
+func TestAmbiguousRecovery_UnknownProjectChoiceListsSimilarAndKeepsToken(t *testing.T) {
+	for _, tool := range recoveryWriteTools() {
+		t.Run(tool.name, func(t *testing.T) {
+			setupAmbiguousCWD(t, "child-one", "child-two", "child-three")
+			s := newMCPTestStore(t)
+			seedStoreProjects(t, s, "rpagil", "billing-reports")
+			h := tool.handler(s, NewSessionActivity(10*time.Minute))
+			token, _ := ambiguousRecoveryToken(t, h, tool.args("unknown trigger"))
+
+			res := recoveryCall(t, h, tool.args("unknownchoicemarker"), map[string]any{
+				"project":               "rpa-gil",
+				"project_choice_reason": project.SourceUserSelectedAfterAmbiguousProject,
+				"recovery_token":        token,
+			})
+			if !res.IsError {
+				t.Fatalf("unknown project must not be written: %q", callResultText(t, res))
+			}
+			body := callResultJSON(t, res)
+			if body["error_code"] != "unknown_project_choice" {
+				t.Fatalf("expected unknown_project_choice, got %v", body)
+			}
+			if available := anyStrings(body["available_projects"]); len(available) != 3 {
+				t.Fatalf("expected the three child repos in available_projects, got %v", body["available_projects"])
+			}
+			similar := anyStrings(body["similar_projects"])
+			if len(similar) == 0 || similar[0] != "rpagil" {
+				t.Fatalf("expected rpagil first in similar_projects, got %v", body["similar_projects"])
+			}
+			for _, name := range similar {
+				if name == "billing-reports" {
+					t.Fatalf("unrelated project must not be listed as similar: %v", similar)
+				}
+			}
+			if n := tool.written(t, s, "rpa-gil", "unknownchoicemarker"); n != 0 {
+				t.Fatalf("unknown project must receive no write, got %d", n)
+			}
+
+			// The error neither consumed nor bound the token: a confirmed new
+			// project still goes through with the same token.
+			fresh := "fresh-" + strings.ReplaceAll(tool.name, "_", "-")
+			res = recoveryCall(t, h, tool.args("freshprojectmarker"), map[string]any{
+				"project":               fresh,
+				"project_choice_reason": confirmedNewProjectReason,
+				"recovery_token":        token,
+			})
+			if res.IsError {
+				t.Fatalf("token must still be usable after unknown_project_choice: %q", callResultText(t, res))
+			}
+			if n := tool.written(t, s, fresh, "freshprojectmarker"); n != 1 {
+				t.Fatalf("expected one write in %s, got %d", fresh, n)
+			}
+		})
+	}
+}
+
+func TestAmbiguousRecovery_ConfirmedNewProjectAccepted(t *testing.T) {
+	for _, tool := range recoveryWriteTools() {
+		t.Run(tool.name, func(t *testing.T) {
+			setupAmbiguousCWD(t, "child-one", "child-two")
+			s := newMCPTestStore(t)
+			h := tool.handler(s, NewSessionActivity(10*time.Minute))
+			token, _ := ambiguousRecoveryToken(t, h, tool.args("confirmed trigger"))
+
+			res := recoveryCall(t, h, tool.args("confirmednewmarker"), map[string]any{
+				"project":               " Brand-New-Project ",
+				"project_choice_reason": confirmedNewProjectReason,
+				"recovery_token":        token,
+			})
+			if res.IsError {
+				t.Fatalf("confirmed new project must be accepted: %q", callResultText(t, res))
+			}
+			body := callResultJSON(t, res)
+			if body["project"] != "brand-new-project" || body["project_source"] != confirmedNewProjectReason || body["project_path"] != "" {
+				t.Fatalf("expected confirmed new project without path, got %v", body)
+			}
+			if warning, _ := body["warning"].(string); !strings.Contains(warning, "ambiguous_project recovery") {
+				t.Fatalf("expected recovery warning, got %v", body)
+			}
+			if n := tool.written(t, s, "brand-new-project", "confirmednewmarker"); n != 1 {
+				t.Fatalf("expected one write in brand-new-project, got %d", n)
+			}
+
+			// The token is now bound to brand-new-project.
+			res = recoveryCall(t, h, tool.args("reboundmarker"), map[string]any{
+				"project":               "second-new-project",
+				"project_choice_reason": confirmedNewProjectReason,
+				"recovery_token":        token,
+			})
+			if !res.IsError {
+				t.Fatalf("bound token must reject a second project: %q", callResultText(t, res))
+			}
+			if n := tool.written(t, s, "second-new-project", "reboundmarker"); n != 0 {
+				t.Fatalf("bound token must not write, got %d", n)
+			}
+		})
+	}
+}
+
+func TestAmbiguousRecovery_ConfirmedNewProjectWithoutTokenRejected(t *testing.T) {
+	setupAmbiguousCWD(t, "child-one", "child-two")
+	s := newMCPTestStore(t)
+	h := handleSavePrompt(s, MCPConfig{}, NewSessionActivity(10*time.Minute))
+	res := recoveryCall(t, h, map[string]any{"content": "no token prompt"}, map[string]any{
+		"project":               "tokenless-project",
+		"project_choice_reason": confirmedNewProjectReason,
+	})
+	if !res.IsError {
+		t.Fatalf("confirmed new project without token must fail: %q", callResultText(t, res))
+	}
+	if body := callResultJSON(t, res); body["error_code"] != "invalid_project_choice" {
+		t.Fatalf("expected invalid_project_choice, got %v", body)
+	}
+}
+
+// bannedRecoveryText matches wording the write-tool recovery texts must not
+// use: the choice is no longer limited to available_projects, and the person
+// is not sent to change directory or edit a config file.
+var bannedRecoveryText = regexp.MustCompile(`\bcd\b|config\.json|not one of available_projects|exactly one|must be one of|available_projects value`)
+
+func TestAmbiguousRecoveryTextsAskPersonForAnyProject(t *testing.T) {
+	hint := func(code string) string {
+		body := callResultJSON(t, errorWithMeta(code, "msg", []string{"repo-a", "repo-b"}))
+		h, _ := body["hint"].(string)
+		return h
+	}
+
+	for _, code := range []string{"ambiguous_project", "invalid_project_choice"} {
+		h := hint(code)
+		for _, want := range []string{"which project this conversation belongs to", "another name", "project_choice_reason=user_selected_after_ambiguous_project", "recovery_token"} {
+			if !strings.Contains(h, want) {
+				t.Errorf("%s hint lacks %q: %q", code, want, h)
+			}
+		}
+	}
+
+	for _, code := range []string{"ambiguous_project", "unknown_project_choice"} {
+		if h := hint(code); !strings.Contains(h, "without saving this memory") {
+			t.Errorf("%s hint must offer to continue without saving: %q", code, h)
+		}
+	}
+	unknownHint := hint("unknown_project_choice")
+	for _, want := range []string{"similar_projects", "project_choice_reason=" + confirmedNewProjectReason, "same recovery_token"} {
+		if !strings.Contains(unknownHint, want) {
+			t.Errorf("unknown_project_choice hint lacks %q: %q", want, unknownHint)
+		}
+	}
+
+	for _, code := range []string{"ambiguous_project", "invalid_project_choice", "unknown_project_choice", "missing_recovery_token", "invalid_recovery_token"} {
+		if h := hint(code); h == "" || bannedRecoveryText.MatchString(h) {
+			t.Errorf("%s hint is empty or uses banned wording: %q", code, h)
+		}
+	}
+
+	for _, err := range []error{
+		&invalidProjectChoiceError{Name: "", AvailableProjects: []string{"repo-a"}},
+		&invalidProjectChoiceError{Name: "picked", AvailableProjects: []string{"repo-a"}},
+		&missingRecoveryTokenError{Name: "picked", AvailableProjects: []string{"repo-a"}},
+		&invalidRecoveryTokenError{Name: "picked", AvailableProjects: []string{"repo-a"}},
+	} {
+		body := callResultJSON(t, writeProjectErrorResult(nil, "", project.DetectionResult{}, err))
+		msg, _ := body["message"].(string)
+		if bannedRecoveryText.MatchString(msg) {
+			t.Errorf("%T message uses banned wording: %q", err, msg)
+		}
+	}
+
+	srv := NewServer(newMCPTestStore(t))
+	for _, toolName := range []string{"mem_save", "mem_save_prompt", "mem_session_summary"} {
+		st := srv.GetTool(toolName)
+		if st == nil {
+			t.Fatalf("tool %q not registered", toolName)
+		}
+		for _, param := range []string{"project_choice_reason", "recovery_token"} {
+			prop, _ := st.Tool.InputSchema.Properties[param].(map[string]any)
+			desc, _ := prop["description"].(string)
+			if !strings.Contains(desc, "another name") {
+				t.Errorf("%s %s description must allow another name the person gives: %q", toolName, param, desc)
+			}
+			if bannedRecoveryText.MatchString(desc) {
+				t.Errorf("%s %s description uses banned wording: %q", toolName, param, desc)
+			}
+		}
+		prop, _ := st.Tool.InputSchema.Properties["project_choice_reason"].(map[string]any)
+		if desc, _ := prop["description"].(string); !strings.Contains(desc, confirmedNewProjectReason) {
+			t.Errorf("%s project_choice_reason description must name %s: %q", toolName, confirmedNewProjectReason, desc)
+		}
 	}
 }
 

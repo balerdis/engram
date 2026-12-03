@@ -108,6 +108,14 @@ func (a *SessionActivity) IssueAmbiguousProjectRecoveryToken(sessionID string, a
 // ValidateAmbiguousProjectRecoveryToken verifies that a recovery token is valid, has not expired,
 // and matches the expected session, project choices, and path.
 func (a *SessionActivity) ValidateAmbiguousProjectRecoveryToken(sessionID, token, selectedProject string, availableProjects []string, contextPath string) bool {
+	return a.CheckAmbiguousProjectRecoveryToken(sessionID, token, selectedProject, availableProjects, contextPath, true)
+}
+
+// CheckAmbiguousProjectRecoveryToken is ValidateAmbiguousProjectRecoveryToken
+// with the binding made optional: with bind false a valid token is reported
+// valid for selectedProject but stays unbound, so a choice that is rejected
+// for another reason leaves the token usable for the next choice.
+func (a *SessionActivity) CheckAmbiguousProjectRecoveryToken(sessionID, token, selectedProject string, availableProjects []string, contextPath string, bind bool) bool {
 	if a == nil || token == "" || selectedProject == "" {
 		return false
 	}
@@ -131,7 +139,9 @@ func (a *SessionActivity) ValidateAmbiguousProjectRecoveryToken(sessionID, token
 		return false
 	}
 	if recovery.selectedProject == "" {
-		recovery.selectedProject = selectedProject
+		if bind {
+			recovery.selectedProject = selectedProject
+		}
 		return true
 	}
 	return recovery.selectedProject == selectedProject

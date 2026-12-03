@@ -497,10 +497,10 @@ Examples:
 					mcp.Description("Optional explicit project for this memory. Accepted only when backed by known context (existing project, matching session, repo config, or ambiguous-project recovery); invalid or unbacked names fail loudly."),
 				),
 				mcp.WithString("project_choice_reason",
-					mcp.Description("Must be user_selected_after_ambiguous_project, and only after the user explicitly chose one of available_projects from an ambiguous_project error."),
+					mcp.Description("Set to user_selected_after_ambiguous_project only after an ambiguous_project error, once the person said which project this conversation belongs to: one of available_projects or another name they give. Set to user_confirmed_new_project_after_ambiguous_project only after unknown_project_choice, once the person confirmed it is a new project."),
 				),
 				mcp.WithString("recovery_token",
-					mcp.Description("Short-lived token returned by an ambiguous_project error. Required with project_choice_reason=user_selected_after_ambiguous_project."),
+					mcp.Description("Short-lived token returned by an ambiguous_project error. Required with project_choice_reason, with project set to the person's answer: one of available_projects or another name they give."),
 				),
 				mcp.WithBoolean("capture_prompt",
 					mcp.Description("Automatically capture the current user prompt when available (default: true). Set false for SDD artifacts or automated saves."),
@@ -632,13 +632,13 @@ Examples:
 					mcp.Description("Session ID to associate with (default: manual-save-{project})"),
 				),
 				mcp.WithString("project",
-					mcp.Description("Optional recovery target only after ambiguous_project. Ignored unless project_choice_reason is user_selected_after_ambiguous_project."),
+					mcp.Description("Optional recovery target only after ambiguous_project. Ignored unless project_choice_reason is user_selected_after_ambiguous_project or user_confirmed_new_project_after_ambiguous_project."),
 				),
 				mcp.WithString("project_choice_reason",
-					mcp.Description("Must be user_selected_after_ambiguous_project, and only after the user explicitly chose one of available_projects from an ambiguous_project error."),
+					mcp.Description("Set to user_selected_after_ambiguous_project only after an ambiguous_project error, once the person said which project this conversation belongs to: one of available_projects or another name they give. Set to user_confirmed_new_project_after_ambiguous_project only after unknown_project_choice, once the person confirmed it is a new project."),
 				),
 				mcp.WithString("recovery_token",
-					mcp.Description("Short-lived token returned by an ambiguous_project error. Required with project_choice_reason=user_selected_after_ambiguous_project."),
+					mcp.Description("Short-lived token returned by an ambiguous_project error. Required with project_choice_reason, with project set to the person's answer: one of available_projects or another name they give."),
 				),
 			),
 			queuedWriteHandler(writeQueue, handleSavePrompt(s, cfg, activity)),
@@ -828,10 +828,10 @@ GUIDELINES:
 					mcp.Description("Optional explicit project for this memory. Accepted only when backed by known context (existing project, matching session, repo config, or ambiguous-project recovery); invalid or unbacked names fail loudly."),
 				),
 				mcp.WithString("project_choice_reason",
-					mcp.Description("Must be user_selected_after_ambiguous_project, and only after the user explicitly chose one of available_projects from an ambiguous_project error."),
+					mcp.Description("Set to user_selected_after_ambiguous_project only after an ambiguous_project error, once the person said which project this conversation belongs to: one of available_projects or another name they give. Set to user_confirmed_new_project_after_ambiguous_project only after unknown_project_choice, once the person confirmed it is a new project."),
 				),
 				mcp.WithString("recovery_token",
-					mcp.Description("Short-lived token returned by an ambiguous_project error. Required with project_choice_reason=user_selected_after_ambiguous_project."),
+					mcp.Description("Short-lived token returned by an ambiguous_project error. Required with project_choice_reason, with project set to the person's answer: one of available_projects or another name they give."),
 				),
 			),
 			queuedWriteHandler(writeQueue, handleSessionSummary(s, cfg, activity)),
@@ -1379,11 +1379,11 @@ func handleSave(s *store.Store, cfg MCPConfig, activity *SessionActivity) server
 		if strings.TrimSpace(recoverySessionID) == "" {
 			recoverySessionID = defaultSessionID("")
 		}
-		validateRecoveryToken := func(res projectpkg.DetectionResult, choice string) (bool, bool) {
+		validateRecoveryToken := func(res projectpkg.DetectionResult, choice string, bind bool) (bool, bool) {
 			if strings.TrimSpace(recoveryToken) == "" {
 				return false, false
 			}
-			return true, activity.ValidateAmbiguousProjectRecoveryToken(recoverySessionID, recoveryToken, strings.TrimSpace(choice), res.AvailableProjects, res.Path)
+			return true, activity.CheckAmbiguousProjectRecoveryToken(recoverySessionID, recoveryToken, strings.TrimSpace(choice), res.AvailableProjects, res.Path, bind)
 		}
 
 		// Resolve write project using the full MCP precedence: explicit request,
@@ -1749,14 +1749,14 @@ func handleSavePrompt(s *store.Store, cfg MCPConfig, activity *SessionActivity) 
 		if strings.TrimSpace(recoverySessionID) == "" {
 			recoverySessionID = defaultSessionID("")
 		}
-		validateRecoveryToken := func(res projectpkg.DetectionResult, choice string) (bool, bool) {
+		validateRecoveryToken := func(res projectpkg.DetectionResult, choice string, bind bool) (bool, bool) {
 			if strings.TrimSpace(recoveryToken) == "" {
 				return false, false
 			}
-			return true, activity.ValidateAmbiguousProjectRecoveryToken(recoverySessionID, recoveryToken, strings.TrimSpace(choice), res.AvailableProjects, res.Path)
+			return true, activity.CheckAmbiguousProjectRecoveryToken(recoverySessionID, recoveryToken, strings.TrimSpace(choice), res.AvailableProjects, res.Path, bind)
 		}
 
-		detRes, err := resolveWriteProjectWithChoiceAndProcessOverride(projectChoice, projectChoiceReason, validateRecoveryToken, cfg.DefaultProject)
+		detRes, err := resolveWriteProjectWithChoiceAndProcessOverride(s, projectChoice, projectChoiceReason, validateRecoveryToken, cfg.DefaultProject)
 		if err != nil {
 			return writeProjectErrorResult(activity, recoverySessionID, detRes, err), nil
 		}
@@ -2189,11 +2189,11 @@ func handleSessionSummary(s *store.Store, cfg MCPConfig, activity *SessionActivi
 			recoverySessionID = defaultSessionID("")
 		}
 		// validateRecoveryToken verifies if a recovery token matches the request.
-		validateRecoveryToken := func(res projectpkg.DetectionResult, choice string) (bool, bool) {
+		validateRecoveryToken := func(res projectpkg.DetectionResult, choice string, bind bool) (bool, bool) {
 			if strings.TrimSpace(recoveryToken) == "" {
 				return false, false
 			}
-			return true, activity.ValidateAmbiguousProjectRecoveryToken(recoverySessionID, recoveryToken, strings.TrimSpace(choice), res.AvailableProjects, res.Path)
+			return true, activity.CheckAmbiguousProjectRecoveryToken(recoverySessionID, recoveryToken, strings.TrimSpace(choice), res.AvailableProjects, res.Path, bind)
 		}
 
 		// Resolve write project using the full MCP precedence: explicit request,
@@ -2551,6 +2551,19 @@ func (e *invalidProjectChoiceError) Error() string {
 	return "invalid project choice: " + e.Name
 }
 
+// unknownProjectChoiceError is returned when the project named after
+// ambiguous_project is neither listed nor already in the store, and the person
+// has not confirmed it is a new project.
+type unknownProjectChoiceError struct {
+	Name              string
+	AvailableProjects []string
+	SimilarProjects   []string
+}
+
+func (e *unknownProjectChoiceError) Error() string {
+	return "unknown project choice: " + e.Name
+}
+
 type missingRecoveryTokenError struct {
 	Name              string
 	AvailableProjects []string
@@ -2644,18 +2657,31 @@ func resolveWriteProjectWithProcessOverride(defaultProject string) (projectpkg.D
 	return resolveWriteProject()
 }
 
-type ambiguousRecoveryTokenValidator func(projectpkg.DetectionResult, string) (provided bool, valid bool)
+// ambiguousRecoveryTokenValidator reports whether a recovery token was provided
+// and whether it is valid for choice. With bind, a valid token that is not yet
+// tied to a project is tied to choice.
+type ambiguousRecoveryTokenValidator func(res projectpkg.DetectionResult, choice string, bind bool) (provided bool, valid bool)
 
-func resolveWriteProjectWithChoiceAndProcessOverride(projectChoice, reason string, validateToken ambiguousRecoveryTokenValidator, defaultProject string) (projectpkg.DetectionResult, error) {
+// isAmbiguousRecoveryReason reports whether reason is one of the
+// project_choice_reason values that recover from ambiguous_project.
+func isAmbiguousRecoveryReason(reason string) bool {
+	switch strings.TrimSpace(reason) {
+	case projectpkg.SourceUserSelectedAfterAmbiguousProject, projectpkg.SourceUserConfirmedNewProjectAfterAmbiguousProject:
+		return true
+	}
+	return false
+}
+
+func resolveWriteProjectWithChoiceAndProcessOverride(s *store.Store, projectChoice, reason string, validateToken ambiguousRecoveryTokenValidator, defaultProject string) (projectpkg.DetectionResult, error) {
 	if strings.TrimSpace(projectChoice) == "" {
 		return resolveWriteProjectWithProcessOverride(defaultProject)
 	}
-	return resolveWriteProjectWithChoice(projectChoice, reason, validateToken)
+	return resolveWriteProjectWithChoice(s, projectChoice, reason, validateToken)
 }
 
 // resolveWriteProjectWithChoice preserves normal write resolution authority and
 // only uses an explicit project choice as a recovery path from ErrAmbiguousProject.
-func resolveWriteProjectWithChoice(projectChoice, reason string, validateToken ambiguousRecoveryTokenValidator) (projectpkg.DetectionResult, error) {
+func resolveWriteProjectWithChoice(s *store.Store, projectChoice, reason string, validateToken ambiguousRecoveryTokenValidator) (projectpkg.DetectionResult, error) {
 	res, err := resolveWriteProject()
 	if err == nil {
 		// Non-ambiguous config/git/autodetect remains authoritative. Ignore any
@@ -2666,16 +2692,19 @@ func resolveWriteProjectWithChoice(projectChoice, reason string, validateToken a
 		return res, err
 	}
 
-	if strings.TrimSpace(reason) != projectpkg.SourceUserSelectedAfterAmbiguousProject {
+	if !isAmbiguousRecoveryReason(reason) {
 		return res, err
 	}
 
 	choice := strings.TrimSpace(projectChoice)
-	if choice == "" || !containsProjectChoice(res.AvailableProjects, choice) {
+	if choice == "" {
 		return res, &invalidProjectChoiceError{
 			Name:              choice,
 			AvailableProjects: res.AvailableProjects,
 		}
+	}
+	if !containsProjectChoice(res.AvailableProjects, choice) {
+		return resolveUnlistedProjectChoice(s, res, choice, reason, validateToken)
 	}
 	if normalized, colliding := normalizedProjectCollisions(res.AvailableProjects, choice); len(colliding) > 1 {
 		return res, &normalizedProjectCollisionError{
@@ -2686,7 +2715,7 @@ func resolveWriteProjectWithChoice(projectChoice, reason string, validateToken a
 	}
 	provided, valid := false, false
 	if validateToken != nil {
-		provided, valid = validateToken(res, choice)
+		provided, valid = validateToken(res, choice, true)
 	}
 	if !provided {
 		return res, &missingRecoveryTokenError{
@@ -2706,6 +2735,97 @@ func resolveWriteProjectWithChoice(projectChoice, reason string, validateToken a
 	res.Path = resolveAmbiguousChoicePath(res.Path, choice)
 	res.Warning = "project selected by user after ambiguous_project recovery"
 	return res, nil
+}
+
+// resolveUnlistedProjectChoice handles a project the person named after
+// ambiguous_project that is not one of available_projects. The name gets the
+// same validation as any explicit project and needs a recovery token valid for
+// this session and cwd. With user_selected_after_ambiguous_project it must
+// already exist in the store or match a listed child once normalized; otherwise nothing is written and the error lists
+// similar existing projects, leaving the token unbound. With
+// user_confirmed_new_project_after_ambiguous_project the person confirmed it is
+// a new project, so it is accepted without existing.
+func resolveUnlistedProjectChoice(s *store.Store, res projectpkg.DetectionResult, choice, reason string, validateToken ambiguousRecoveryTokenValidator) (projectpkg.DetectionResult, error) {
+	project, err := normalizeExplicitWriteProject(choice)
+	if err != nil {
+		return res, err
+	}
+	if normalized, colliding := normalizedProjectCollisions(res.AvailableProjects, choice); len(colliding) > 1 {
+		return res, &normalizedProjectCollisionError{
+			Name:              choice,
+			Normalized:        normalized,
+			CollidingProjects: colliding,
+		}
+	}
+	tokenValid := func(bind bool) bool {
+		if validateToken == nil {
+			return false
+		}
+		_, valid := validateToken(res, project, bind)
+		return valid
+	}
+	if !tokenValid(false) {
+		return res, &invalidProjectChoiceError{
+			Name:              choice,
+			AvailableProjects: res.AvailableProjects,
+		}
+	}
+
+	exists := false
+	if s != nil {
+		exists, err = s.ProjectExists(project)
+		if err != nil {
+			return res, err
+		}
+	}
+	listed := containsProjectChoice(res.AvailableProjects, project)
+	confirmedNew := strings.TrimSpace(reason) == projectpkg.SourceUserConfirmedNewProjectAfterAmbiguousProject
+	if !exists && !listed && !confirmedNew {
+		return res, &unknownProjectChoiceError{
+			Name:              project,
+			AvailableProjects: res.AvailableProjects,
+			SimilarProjects:   similarStoreProjects(s, project),
+		}
+	}
+	if !tokenValid(true) {
+		return res, &invalidProjectChoiceError{
+			Name:              choice,
+			AvailableProjects: res.AvailableProjects,
+		}
+	}
+
+	path := ""
+	if listed {
+		path = resolveAmbiguousChoicePath(res.Path, project)
+	}
+	res.Project = project
+	res.Path = path
+	if exists || listed {
+		res.Source = projectpkg.SourceUserSelectedAfterAmbiguousProject
+		res.Warning = "project selected by user after ambiguous_project recovery"
+	} else {
+		res.Source = projectpkg.SourceUserConfirmedNewProjectAfterAmbiguousProject
+		res.Warning = "new project confirmed by user after ambiguous_project recovery"
+	}
+	return res, nil
+}
+
+// similarStoreProjectsLimit caps similar_projects in unknown_project_choice.
+const similarStoreProjectsLimit = 5
+
+// similarStoreProjects lists existing store projects that plausibly mean the
+// same project as name, best first. It returns an empty list, never nil, so
+// the error envelope always carries similar_projects.
+func similarStoreProjects(s *store.Store, name string) []string {
+	similar := []string{}
+	if s == nil {
+		return similar
+	}
+	names, err := s.ListProjectNames()
+	if err != nil {
+		return similar
+	}
+	return append(similar, projectpkg.RankSimilarProjects(name, names, similarStoreProjectsLimit)...)
 }
 
 // resolveSaveWriteProjectWithProcessOverride resolves the write project target
@@ -2809,8 +2929,8 @@ func resolveSaveWriteProject(s *store.Store, projectChoice string, explicitProje
 				return cwdRes, cwdErr
 			}
 			if errors.Is(cwdErr, projectpkg.ErrAmbiguousProject) {
-				if trimmedReason == projectpkg.SourceUserSelectedAfterAmbiguousProject {
-					return resolveWriteProjectWithChoice(projectChoice, reason, validateToken)
+				if isAmbiguousRecoveryReason(trimmedReason) {
+					return resolveWriteProjectWithChoice(s, projectChoice, reason, validateToken)
 				}
 				return cwdRes, cwdErr
 			}
@@ -2837,8 +2957,8 @@ func resolveSaveWriteProject(s *store.Store, projectChoice string, explicitProje
 		}
 	}
 
-	if trimmedReason == projectpkg.SourceUserSelectedAfterAmbiguousProject && trimmedProjectChoice != "" {
-		res, err := resolveWriteProjectWithChoice(projectChoice, reason, validateToken)
+	if isAmbiguousRecoveryReason(trimmedReason) && trimmedProjectChoice != "" {
+		res, err := resolveWriteProjectWithChoice(s, projectChoice, reason, validateToken)
 		if err != nil {
 			return res, err
 		}
@@ -3127,19 +3247,28 @@ func writeProjectErrorResult(activity *SessionActivity, sessionID string, res pr
 	if errors.As(err, &choiceErr) {
 		if choiceErr.Name == "" {
 			return errorWithMeta("invalid_project_choice",
-				"Project choice is empty; choose exactly one value from available_projects and retry with project_choice_reason=user_selected_after_ambiguous_project",
+				"Project choice is empty; nothing was saved",
 				choiceErr.AvailableProjects,
 			)
 		}
 		return errorWithMeta("invalid_project_choice",
-			fmt.Sprintf("Project choice %q is not one of available_projects", choiceErr.Name),
+			fmt.Sprintf("Project choice %q needs a valid recovery_token from the ambiguous_project error; nothing was saved", choiceErr.Name),
 			choiceErr.AvailableProjects,
 		)
+	}
+	var unknownChoiceErr *unknownProjectChoiceError
+	if errors.As(err, &unknownChoiceErr) {
+		result := errorWithMeta("unknown_project_choice",
+			fmt.Sprintf("Project %q does not exist yet; nothing was saved", unknownChoiceErr.Name),
+			unknownChoiceErr.AvailableProjects,
+		)
+		addErrorMetadata(result, map[string]any{"similar_projects": unknownChoiceErr.SimilarProjects})
+		return result
 	}
 	var missingTokenErr *missingRecoveryTokenError
 	if errors.As(err, &missingTokenErr) {
 		return errorWithMeta("missing_recovery_token",
-			fmt.Sprintf("project_choice_reason=user_selected_after_ambiguous_project for %q requires the recovery_token from the ambiguous_project error", missingTokenErr.Name),
+			fmt.Sprintf("project_choice_reason for %q requires the recovery_token from the ambiguous_project error", missingTokenErr.Name),
 			missingTokenErr.AvailableProjects,
 		)
 	}
@@ -3233,13 +3362,15 @@ func errorWithMeta(code, msg string, availableProjects []string) *mcp.CallToolRe
 	}
 	switch code {
 	case "ambiguous_project":
-		envelope["hint"] = "Ask the user to choose one of available_projects, then retry the same write tool (mem_save, mem_save_prompt, or mem_session_summary) with project and project_choice_reason=user_selected_after_ambiguous_project; alternatively cd into the target repo or add repo .engram/config.json."
+		envelope["hint"] = "Ask the person which project this conversation belongs to: one of available_projects or another name they give. Retry the same write tool with project set to their answer, project_choice_reason=user_selected_after_ambiguous_project and recovery_token. If they prefer not to choose, continue the work without saving this memory."
+	case "unknown_project_choice":
+		envelope["hint"] = "Show the person similar_projects and retry the same write tool with project set to the name they confirm, project_choice_reason=user_selected_after_ambiguous_project and the same recovery_token. If they confirm it is a new project, retry with project_choice_reason=user_confirmed_new_project_after_ambiguous_project and the same recovery_token. If they prefer not to choose, continue the work without saving this memory."
 	case "invalid_project_choice":
-		envelope["hint"] = "Use exactly one of available_projects after asking the user, or cd into the target repo, or add repo .engram/config.json."
+		envelope["hint"] = "Ask the person which project this conversation belongs to: one of available_projects or another name they give. Retry the same write tool with project set to their answer, project_choice_reason=user_selected_after_ambiguous_project and a valid recovery_token (retry without project to get a fresh one)."
 	case "missing_recovery_token":
-		envelope["hint"] = "Retry with the recovery_token returned by the ambiguous_project error after the user selects one available_projects value."
+		envelope["hint"] = "Retry with the recovery_token returned by the ambiguous_project error, keeping project set to the person's answer."
 	case "invalid_recovery_token":
-		envelope["hint"] = "Request a fresh ambiguous_project recovery_token and retry with the same session, cwd context, and selected available_projects value before it expires."
+		envelope["hint"] = "Get a fresh recovery_token by retrying without project, then retry with the person's answer from the same session and cwd before it expires."
 	case "unknown_project":
 		envelope["hint"] = "Use one of the available_projects values, or omit project to auto-detect."
 	case "invalid_project_config":

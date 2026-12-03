@@ -35,13 +35,18 @@ const (
 	SourceExplicitOverride = "explicit_override" // JR2-2: caller explicitly supplied a project name
 	SourceSessionProject   = "session"           // caller supplied a session_id with an existing project
 	// SourceUserSelectedAfterAmbiguousProject means an MCP write initially hit
-	// ErrAmbiguousProject and the caller provided an explicit user-selected
-	// project from the ambiguity result's available_projects list.
+	// ErrAmbiguousProject and the caller provided the project the user chose:
+	// one of the ambiguity result's available_projects or an existing project.
 	SourceUserSelectedAfterAmbiguousProject = "user_selected_after_ambiguous_project"
 	SourceRequestBody                       = "request_body" // REQ-414: project came from the request body (server-side, no filesystem path)
 	SourceConfig                            = "config"       // derived from .engram/config.json project_name
 	SourceAllProjects                       = "all_projects" // caller asked for cross-project search (no single project resolved)
 )
+
+// SourceUserConfirmedNewProjectAfterAmbiguousProject means an MCP write hit
+// ErrAmbiguousProject and the user confirmed that a project name not yet in
+// the store is a new project.
+const SourceUserConfirmedNewProjectAfterAmbiguousProject = "user_confirmed_new_project_after_ambiguous_project"
 
 // noiseSet lists directory names that are skipped during child-repo scanning.
 var noiseSet = map[string]bool{
@@ -292,8 +297,8 @@ func detectGitRootDir(dir string) string {
 }
 
 // scanChildren scans dir at depth=1 for git repositories, skipping noise dirs,
-// hidden dirs, enforcing a 200ms timeout, a 20-entry cap, and short-circuiting
-// as soon as more than 1 repo is found.
+// hidden dirs, enforcing a 200ms timeout and a 20-entry cap. Every repo within
+// the cap is returned so ambiguous_project can list them all.
 // Returns the list of found git-repo paths and a boolean indicating timeout.
 func scanChildren(dir string) (repos []string, timedOut bool) {
 	deadline := time.Now().Add(200 * time.Millisecond)
@@ -329,10 +334,6 @@ func scanChildren(dir string) (repos []string, timedOut bool) {
 		gitPath := filepath.Join(childPath, ".git")
 		if _, err := os.Stat(gitPath); err == nil {
 			repos = append(repos, childPath)
-			// Short-circuit: as soon as we have > 1, no need to keep scanning.
-			if len(repos) > 1 {
-				return repos, false
-			}
 		}
 	}
 	return repos, false

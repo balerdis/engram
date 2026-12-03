@@ -171,3 +171,76 @@ func minOf3(a, b, c int) int {
 	}
 	return a
 }
+
+// RankSimilarProjects returns up to limit names from existing that plausibly
+// mean the same project as name, best first. Names are compared lowercased
+// with '-', '_', '.' and spaces removed: an equal squashed form ranks first,
+// then containment either way (only when the shorter form has 4+ characters),
+// then a small edit distance (at most a third of the name, between 1 and 3).
+// The name itself and names that are not plausibly similar are left out.
+func RankSimilarProjects(name string, existing []string, limit int) []string {
+	nameLower := strings.ToLower(strings.TrimSpace(name))
+	squashedName := squashProjectName(nameLower)
+	if squashedName == "" || limit <= 0 {
+		return nil
+	}
+	maxDistance := max(1, min(3, len([]rune(squashedName))/3))
+
+	type ranked struct {
+		name     string
+		tier     int
+		distance int
+	}
+	var matches []ranked
+	seen := make(map[string]bool)
+	for _, candidate := range existing {
+		trimmed := strings.TrimSpace(candidate)
+		candidateLower := strings.ToLower(trimmed)
+		if trimmed == "" || candidateLower == nameLower || seen[trimmed] {
+			continue
+		}
+		squashed := squashProjectName(candidateLower)
+		if squashed == "" {
+			continue
+		}
+		tier := -1
+		switch {
+		case squashed == squashedName:
+			tier = 0
+		case min(len([]rune(squashed)), len([]rune(squashedName))) >= 4 &&
+			(strings.Contains(squashed, squashedName) || strings.Contains(squashedName, squashed)):
+			tier = 1
+		case levenshtein(squashed, squashedName) <= maxDistance:
+			tier = 2
+		}
+		if tier < 0 {
+			continue
+		}
+		seen[trimmed] = true
+		matches = append(matches, ranked{name: trimmed, tier: tier, distance: levenshtein(candidateLower, nameLower)})
+	}
+
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].tier != matches[j].tier {
+			return matches[i].tier < matches[j].tier
+		}
+		if matches[i].distance != matches[j].distance {
+			return matches[i].distance < matches[j].distance
+		}
+		return matches[i].name < matches[j].name
+	})
+	if len(matches) > limit {
+		matches = matches[:limit]
+	}
+	result := make([]string, 0, len(matches))
+	for _, m := range matches {
+		result = append(result, m.name)
+	}
+	return result
+}
+
+// squashProjectName drops the separators people spell differently in project
+// names, so "rpa-gil", "rpa_gil" and "rpagil" compare equal.
+func squashProjectName(name string) string {
+	return strings.NewReplacer("-", "", "_", "", ".", "", " ", "").Replace(name)
+}

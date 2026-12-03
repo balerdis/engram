@@ -1,6 +1,9 @@
 package project
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // ─── levenshtein unit tests ──────────────────────────────────────────────────
 
@@ -198,5 +201,29 @@ func TestFindSimilar_ZeroMaxDistance(t *testing.T) {
 
 	if len(matches) != 0 {
 		t.Errorf("expected no matches with maxDistance=0, got %v", matches)
+	}
+}
+
+// ─── RankSimilarProjects ─────────────────────────────────────────────────────
+
+func TestRankSimilarProjects(t *testing.T) {
+	existing := []string{"billing-reports", "rpagil-legacy", "rpa_gil", "rpagil", "rpagol", "notes", "gil"}
+	got := RankSimilarProjects("rpa-gil", existing, 5)
+	want := []string{"rpa_gil", "rpagil", "rpagil-legacy", "rpagol"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("RankSimilarProjects(rpa-gil) = %v; want %v", got, want)
+	}
+
+	if got := RankSimilarProjects("rpa-gil", []string{"rpa-gil", "billing"}, 5); len(got) != 0 {
+		t.Fatalf("the name itself and unrelated names must not be listed, got %v", got)
+	}
+
+	many := []string{"app1", "app2", "app3", "app4", "app5", "app6", "app7"}
+	if got := RankSimilarProjects("app", many, 5); len(got) != 5 {
+		t.Fatalf("expected the limit of 5, got %v", got)
+	}
+
+	if got := RankSimilarProjects("ab", []string{"abc", "xab", "ab-tools"}, 5); strings.Join(got, ",") != "abc,xab" {
+		t.Fatalf("short names must not match by containment alone, got %v", got)
 	}
 }

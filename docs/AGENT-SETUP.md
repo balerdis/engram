@@ -71,14 +71,19 @@ The first write fails with an error like:
 }
 ```
 
-Ask the user to choose exactly one value from `available_projects`. For ambiguous-project recovery, retry `mem_save` with BOTH fields:
+Ask the person which project this conversation belongs to: one of `available_projects` or another name they give. Retry the same write tool (`mem_save`, `mem_save_prompt` or `mem_session_summary`) with the project set to their answer, the reason, and the `recovery_token` from the error:
 
 ```json
 {
-  "project": "chosen-project-from-available-projects",
-  "project_choice_reason": "user_selected_after_ambiguous_project"
+  "project": "the-persons-answer",
+  "project_choice_reason": "user_selected_after_ambiguous_project",
+  "recovery_token": "token-from-the-ambiguous-project-error"
 }
 ```
+
+If they prefer not to choose, continue the work without saving that memory.
+
+A name outside `available_projects` is accepted only when it already exists in the store. Otherwise nothing is written and the tool returns `unknown_project_choice` with `similar_projects`: up to five existing projects whose names look alike (for example `rpagil` for `rpa-gil`). Show them to the person and retry with the name they confirm. If they confirm it is a new project, retry with `project_choice_reason=user_confirmed_new_project_after_ambiguous_project` and the same `recovery_token`; the write then reports `project_source: user_confirmed_new_project_after_ambiguous_project`. `unknown_project_choice` does not use up the token, and the token is tied to the first project a write accepts.
 
 On success, `mem_save` writes to the selected project and reports the recovery source:
 
@@ -107,16 +112,16 @@ Additional rules:
 - Empty, whitespace-only, path-like, or control-character names are rejected.
 - Names are normalized the same way the store normalizes projects.
 - Invalid explicit `project` names fail loudly.
-- Valid-looking explicit `project` names are accepted only when backed by known context: an existing local project in the store, a matching existing session project, the nearest resolvable repo/subproject `.engram/config.json`, or exact ambiguous-project recovery.
-- Unbacked explicit `project` values are rejected; `mem_save(project=...)` is a validated selection, not an arbitrary project-creation path.
+- Valid-looking explicit `project` names are accepted only when backed by known context: an existing local project in the store, a matching existing session project, the nearest resolvable repo/subproject `.engram/config.json`, or ambiguous-project recovery.
+- Unbacked explicit `project` values are rejected; outside ambiguous-project recovery, `mem_save(project=...)` is a validated selection, not a project-creation path.
 - If `session_id` is provided and no session exists, `mem_save` fails loudly instead of falling back to cwd/config detection.
 - If both explicit `project` and `session_id` are supplied, they must match after normalization or the write is rejected.
 - `project_choice_reason=user_selected_after_ambiguous_project` is only valid when cwd detection is actually ambiguous; stale flags on a non-ambiguous cwd do not override explicit `project` precedence or session mismatch checks.
-- When ambiguous-project recovery is active, `project` must exactly match one of `available_projects`; invented or normalized guesses are rejected.
+- When ambiguous-project recovery is active, `project` is one of `available_projects` or another name the person gives, always with a valid `recovery_token`. A name outside `available_projects` must already exist in the store, or the person must confirm it is new (`user_confirmed_new_project_after_ambiguous_project`); otherwise the write returns `unknown_project_choice` with `similar_projects`.
 - Exact choices may still fail with `project_name_collision` when two available names collapse to the same normalized storage bucket, such as `foo--bar` and `foo-bar`.
 - Ordinary explicit `mem_save(project=...)` calls may also fail with `project_name_collision` when the raw explicit name collapses into an existing config-backed, session-backed, or store-backed project bucket, such as `foo--bar` versus `foo-bar`.
 
-`mem_save_prompt` keeps the older cwd/default behavior. Its `project` field is only for ambiguous-project recovery together with `project_choice_reason=user_selected_after_ambiguous_project`.
+`mem_save_prompt` keeps the older cwd/default behavior. Its `project` field is only for ambiguous-project recovery together with `project_choice_reason` and `recovery_token`.
 
 Mental model:
 
@@ -135,11 +140,15 @@ Ambiguous recovery:
 ```text
 write fails with ambiguous_project
         ↓
-user chooses one exact value from available_projects
+person names the project: one of available_projects or another name
         ↓
-agent retries with project + project_choice_reason
+agent retries with project + project_choice_reason + recovery_token
         ↓
-Engram validates the exact choice and writes to that repo
+listed or existing name: Engram writes to it
+unknown name: unknown_project_choice with similar_projects, nothing written
+        ↓
+person confirms a similar name, or confirms a new project
+(project_choice_reason=user_confirmed_new_project_after_ambiguous_project)
 ```
 
 If validation returns `project_name_collision`, do not guess. Ask the user to disambiguate the project names first.

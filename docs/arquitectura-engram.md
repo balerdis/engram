@@ -78,6 +78,19 @@ El fork tiene los issues y las discusiones deshabilitados, así que las plantill
 
 ## Releases
 
+### 1.24.2
+
+Cambia la recuperación de `ambiguous_project` en las tres herramientas de escritura (`mem_save`, `mem_save_prompt`, `mem_session_summary`). No cambia el esquema de la base ni el catálogo de credenciales.
+
+1. **`available_projects` lista todos los repos hijos.** El escaneo de la carpeta padre ya no corta en el segundo repo: devuelve todos los que entran en el tope de 20 directorios. `TestChildScan_ListsEveryRepoWithinCap` falla con 1.24.1 y pasa con 1.24.2.
+2. **La persona puede nombrar un proyecto fuera de la lista.** Con `project_choice_reason=user_selected_after_ambiguous_project` y un `recovery_token` válido, un nombre que no está en `available_projects` se acepta si ya existe en la base (la misma comprobación `ProjectExists` que un `project` explícito), después de la normalización y del control de colisiones.
+3. **Un nombre desconocido no se escribe.** Si el nombre no existe, no se guarda nada y la herramienta responde `unknown_project_choice` con `available_projects` y `similar_projects`: hasta cinco proyectos de la base con nombre parecido (igual sin separadores, contenido uno en otro, o a poca distancia de edición). El error no consume ni ata el token. Así `rpa-gil` no abre un proyecto al lado de `rpagil`.
+4. **Proyecto nuevo confirmado.** `project_choice_reason=user_confirmed_new_project_after_ambiguous_project` con un token válido acepta un nombre que todavía no existe, con la misma normalización y el mismo control de colisiones; el token se ata a ese proyecto y la respuesta trae `project_source: user_confirmed_new_project_after_ambiguous_project`.
+5. **Textos.** El hint de `ambiguous_project` pide preguntarle a la persona a qué proyecto pertenece la conversación y, si prefiere no elegir, seguir sin guardar ese recuerdo. Los textos de `invalid_project_choice`, `missing_recovery_token`, `invalid_recovery_token` y las descripciones de `project_choice_reason` y `recovery_token` ya no exigen un valor de `available_projects` ni sugieren `cd` o `.engram/config.json`. Las herramientas de lectura, `mem_update` y `mem_session_start` no cambian.
+   - `TestAmbiguousRecovery_UnknownProjectChoiceListsSimilarAndKeepsToken`, `TestAmbiguousRecovery_ConfirmedNewProjectAccepted` y `TestAmbiguousRecoveryTextsAskPersonForAnyProject` fallan con 1.24.1 y pasan con 1.24.2.
+
+Para publicarla: igual que la 1.23.0. No hace falta correr `redact --scan`.
+
 ### 1.24.1
 
 Corrige el contador de actividad de la sesión. No cambia el esquema de la base ni el catálogo de credenciales.

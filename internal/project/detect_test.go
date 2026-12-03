@@ -2,9 +2,11 @@ package project
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -612,11 +614,12 @@ func TestDetectProjectFull_Case5_Basename(t *testing.T) {
 	}
 }
 
-// TestChildScan_ShortCircuit asserts the scan stops after 2 repos (REQ-306).
-func TestChildScan_ShortCircuit(t *testing.T) {
+// TestChildScan_ListsEveryRepoWithinCap asserts the scan lists every git child
+// within the 20-directory cap instead of stopping at the second (REQ-306).
+func TestChildScan_ListsEveryRepoWithinCap(t *testing.T) {
 	parent := t.TempDir()
-	// Create 4 child repos — scan must short-circuit after 2.
-	for _, name := range []string{"repo1", "repo2", "repo3", "repo4"} {
+	names := []string{"repo1", "repo2", "repo3", "repo4"}
+	for _, name := range names {
 		child := filepath.Join(parent, name)
 		if err := os.MkdirAll(child, 0o755); err != nil {
 			t.Fatal(err)
@@ -629,9 +632,22 @@ func TestChildScan_ShortCircuit(t *testing.T) {
 	if !errors.Is(res.Error, ErrAmbiguousProject) {
 		t.Errorf("Error = %v; want ErrAmbiguousProject", res.Error)
 	}
-	// AvailableProjects length bounded — scan stopped early.
-	if len(res.AvailableProjects) < 2 {
-		t.Errorf("expected at least 2 available projects, got %d", len(res.AvailableProjects))
+	if !slices.Equal(res.AvailableProjects, names) {
+		t.Errorf("AvailableProjects = %v; want %v", res.AvailableProjects, names)
+	}
+
+	capped := t.TempDir()
+	for i := 0; i < 25; i++ {
+		if err := os.MkdirAll(filepath.Join(capped, fmt.Sprintf("repo%02d", i), ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res = DetectProjectFull(capped)
+	if !errors.Is(res.Error, ErrAmbiguousProject) {
+		t.Errorf("capped Error = %v; want ErrAmbiguousProject", res.Error)
+	}
+	if len(res.AvailableProjects) != 20 {
+		t.Errorf("capped AvailableProjects len = %d; want 20 (scan cap)", len(res.AvailableProjects))
 	}
 }
 
